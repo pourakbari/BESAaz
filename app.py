@@ -1,11 +1,13 @@
 import os
-from flask import Flask, render_template, request, redirect, url_for, flash, session
+from flask import Flask, render_template, request, redirect, url_for, flash, session, make_response
 from dotenv import load_dotenv
 from services.appwrite_service import AppwriteService
 
 load_dotenv()
 app = Flask(__name__)
 app.secret_key = os.getenv('FLASK_SECRET_KEY', 'dev-only-change-this-key')
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_SAMESITE='Lax')
+APPWRITE_COOKIE = 'a_session_' + os.getenv('APPWRITE_PROJECT_ID', 'project')
 app.config['MAX_CONTENT_LENGTH'] = 12 * 1024 * 1024
 appwrite = AppwriteService()
 
@@ -70,16 +72,21 @@ def login():
     if request.method == 'POST':
         user = appwrite.login(request.form.get('email','').strip(), request.form.get('password',''))
         if user:
+            secret = user.pop('session_secret', '')
             session['user'] = user
-            return redirect(request.args.get('next') or url_for('home'))
+            response = make_response(redirect(request.args.get('next') or url_for('home')))
+            response.set_cookie(APPWRITE_COOKIE, secret, httponly=True, secure=True, samesite='Strict', path='/')
+            return response
         flash('ورود ناموفق بود. اطلاعات را بررسی کنید.', 'error')
     return render_template('auth.html', mode='login')
 
 @app.get('/logout')
 def logout():
-    appwrite.logout(session.get('user', {}).get('session_secret'))
+    appwrite.logout(request.cookies.get(APPWRITE_COOKIE))
     session.clear()
-    return redirect(url_for('home'))
+    response = make_response(redirect(url_for('home')))
+    response.delete_cookie(APPWRITE_COOKIE, path='/', secure=True, httponly=True, samesite='Strict')
+    return response
 
 @app.post('/ideas/<idea_id>/collaborate')
 def collaborate(idea_id):
