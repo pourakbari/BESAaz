@@ -1,9 +1,5 @@
-import html
-import json
 import logging
 import os
-import urllib.error
-import urllib.request
 from appwrite.client import Client
 from appwrite.id import ID
 from appwrite.services.account import Account
@@ -93,7 +89,7 @@ class AppwriteService:
         client = Client().set_endpoint(self.endpoint).set_project(self.project).set_session(secret)
         return Account(client)
 
-    def register(self, name, email, password):
+    def register(self, name, email, password, contact_platform, contact_value):
         """Create the account and immediately establish a session for it."""
         if not self.client:
             logger.error("Appwrite registration unavailable: missing server configuration")
@@ -105,6 +101,8 @@ class AppwriteService:
                 password=password,
                 name=name
             )
+            user_id = _field(created_user, 'id') or _field(created_user, '$id')
+            Users(self.client).update_prefs(user_id, {'contact_platform': contact_platform, 'contact_value': contact_value})
             created_session = Account(self.client).create_email_password_session(email, password)
             user_id = _field(created_session, 'user_id') or _field(created_session, 'userId')
             secret = _field(created_session, 'secret')
@@ -112,6 +110,8 @@ class AppwriteService:
                 'id': _field(created_user, 'id') or _field(created_user, '$id') or user_id,
                 'name': _field(created_user, 'name', '') or name,
                 'email': _field(created_user, 'email', '') or email,
+                'contact_platform': contact_platform,
+                'contact_value': contact_value,
                 'session_secret': secret
             }
         except AppwriteException as exc:
@@ -140,6 +140,8 @@ class AppwriteService:
                 'id': _field(user, 'id') or _field(user, '$id') or '',
                 'name': _field(user, 'name', '') or '',
                 'email': _field(user, 'email', '') or email,
+                'contact_platform': (_field(user, 'prefs', {}) or {}).get('contact_platform', ''),
+                'contact_value': (_field(user, 'prefs', {}) or {}).get('contact_value', ''),
                 'session_secret': secret
             }
         except AppwriteException as exc:
@@ -199,112 +201,16 @@ class AppwriteService:
             logger.error("Appwrite create idea failed: %s", str(exc))
             return None
 
-    def create_request(self, idea_id, message, user):
-        if not self.tables:
-            return None
+    def get_user_contact(self, user_id):
+        if not self.client or not user_id:
+            return {}
         try:
-            idea = self.get_idea(idea_id)
-            if not idea:
-                logger.warning("Collaboration request rejected: idea not found")
-                return None
-            row = self.tables.create_row(self.db, self.requests_table, ID.unique(), {
-                'idea_id': idea_id,
-                'user_id': user['id'],
-                'user_name': user.get('name', ''),
-                'message': message,
-                'status': 'pending'
-            })
-            request_data = _as_dict(row)
-            owner_id = idea.get('owner_id')
-            owner = Users(self.client).get(owner_id) if owner_id else None
-            owner_email = _field(owner, 'email', '') if owner else ''
-            email_sent = False
-            if owner_email:
-                email_sent = self._send_collaboration_email(
-                    owner_email=owner_email,
-                    idea_title=idea.get('title', 'ایده شما'),
-                    requester_name=user.get('name', 'کاربر بساز'),
-                    requester_email=user.get('email', ''),
-                    message=message,
-                    request_id=request_data.get('$id') or request_data.get('id') or ''
-                )
-            else:
-                logger.warning("Collaboration request saved but owner email could not be resolved")
-            request_data['email_sent'] = email_sent
-            return request_data
-        except AppwriteException as exc:
-            logger.error("Appwrite create request failed: %s", str(exc))
-            return None
+            user = Users(self.client).get(user_id)
+            prefs = _field(user, 'prefs', {}) or {}
+            return {
+                'platform': prefs.get('contact_platform', ''),
+                'value': prefs.get('contact_value', '')
+            }
         except Exception:
-            logger.exception("Unexpected collaboration request failure")
-            return None
-
-    def _send_collaboration_email(self, owner_email, idea_title, requester_name, requester_email, message, request_id=''):
-        api_key = os.getenv('RESEND_API_KEY', '').strip()
-        sender = os.getenv('RESEND_FROM', '').strip()
-        if not api_key or not sender:
-            logger.warning("Collaboration request saved; Resend settings are not configured")
-            return False
-
-        base_url = os.getenv('APP_BASE_URL', 'https://besaaz-parsaf.vercel.app').rstrip('/')
-        safe_title = html.escape(str(idea_title))
-        safe_name = html.escape(str(requester_name))
-        safe_email = html.escape(str(requester_email))
-        safe_message = html.escape(str(message)).replace('\n', '<br>')
-        safe_url = html.escape(f"{base_url}/ideas")
-        payload = {
-            "from": sender,
-            "to": [owner_email],
-            "reply_to": requester_email if requester_email else None,
-            "subject": f"درخواست همکاری جدید برای ایده «{idea_title}»",
-            "html": (
-                '<div dir="rtl" style="font-family:Arial,sans-serif;line-height:1.9;color:#172033">'
-                '<h2>درخواست همکاری جدید در بساز</h2>'
-                f'<p><strong>ایده:</strong> {safe_title}</p>'
-                f'<p><strong>نام درخواست‌دهنده:</strong> {safe_name}</p>'
-                f'<p><strong>ایمیل:</strong> {safe_email}</p>'
-                '<p><strong>پیام:</strong></p>'
-                f'<div style="padding:14px;background:#f3f6fb;border-radius:10px">{safe_message}</div>'
-                f'<p><a href="{safe_url}">مشاهده ایده‌ها در بساز</a></p>'
-                '<p>— تیم بساز</p></div>'
-            ),
-            "text": (
-                f"درخواست همکاری جدید در بساز\nایده: {idea_title}\n"
-                f"درخواست‌دهنده: {requester_name}\nایمیل: {requester_email}\n\n"
-                f"پیام:\n{message}\n\n— تیم بساز"
-            )
-        }
-        if not payload["reply_to"]:
-            payload.pop("reply_to")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
-        if request_id:
-            headers["Idempotency-Key"] = f"besaaz-collaboration-{request_id}"
-        req = urllib.request.Request(
-            "https://api.resend.com/emails",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST"
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as response:
-                result = json.loads(response.read().decode("utf-8"))
-                email_id = result.get("id")
-                if not email_id:
-                    logger.error("Resend response did not include an email ID")
-                    return False
-                logger.info("Collaboration email accepted by Resend: %s", email_id)
-                return True
-        except urllib.error.HTTPError as exc:
-            # Do not log request headers or secrets.
-            try:
-                error_body = exc.read().decode("utf-8", errors="replace")[:1000]
-            except Exception:
-                error_body = "unavailable"
-            logger.error("Resend rejected collaboration email: status=%s response=%s", exc.code, error_body)
-            return False
-        except Exception:
-            logger.exception("Failed to send collaboration notification through Resend")
-            return False
+            logger.exception("Could not retrieve idea owner's contact details")
+            return {}
