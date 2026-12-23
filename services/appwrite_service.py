@@ -43,19 +43,28 @@ class AppwriteService:
         return Account(client)
 
     def register(self, name, email, password):
+        """Create the account and immediately establish a session for it."""
         if not self.client:
             logger.error("Appwrite registration unavailable: missing server configuration")
             return None
         try:
-            # Server-side user creation must use the Users API and users.write scope.
-            Users(self.client).create(
+            created_user = Users(self.client).create(
                 user_id=ID.unique(),
                 email=email,
                 password=password,
                 name=name
             )
-            # Create a normal user session after the account has been created.
-            return self.login(email, password)
+            # Create the session directly here. Avoid a second Users.get() request:
+            # the created user object already contains the public profile fields.
+            created_session = Account(self.client).create_email_password_session(email, password)
+            user_id = _field(created_session, 'user_id') or _field(created_session, 'userId')
+            secret = _field(created_session, 'secret')
+            return {
+                'id': _field(created_user, 'id') or _field(created_user, '$id') or user_id,
+                'name': _field(created_user, 'name', '') or name,
+                'email': _field(created_user, 'email', '') or email,
+                'session_secret': secret
+            }
         except AppwriteException as exc:
             logger.error("Appwrite registration failed: code=%s type=%s message=%s",
                          getattr(exc, "code", None), getattr(exc, "type", None), str(exc))
