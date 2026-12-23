@@ -1,5 +1,7 @@
 import logging
 import os
+import smtplib
+from email.message import EmailMessage
 from appwrite.client import Client
 from appwrite.id import ID
 from appwrite.services.account import Account
@@ -149,11 +151,63 @@ class AppwriteService:
         if not self.tables:
             return None
         try:
+            idea = self.get_idea(idea_id)
+            if not idea:
+                logger.warning("Collaboration request rejected: idea not found")
+                return None
             row = self.tables.create_row(self.db, self.requests_table, ID.unique(), {
-                'idea_id': idea_id, 'user_id': user['id'], 'user_name': user.get('name', ''),
-                'message': message, 'status': 'pending'
+                'idea_id': idea_id,
+                'user_id': user['id'],
+                'user_name': user.get('name', ''),
+                'message': message,
+                'status': 'pending'
             })
-            return _as_dict(row)
+            request_data = _as_dict(row)
+
+            # Resolve the idea owner's email from Appwrite Auth; no extra table column is needed.
+            owner_id = idea.get('owner_id')
+            owner = Users(self.client).get(owner_id) if owner_id else None
+            owner_email = _field(owner, 'email', '') if owner else ''
+            if owner_email:
+                self._send_collaboration_email(
+                    owner_email=owner_email,
+                    idea_title=idea.get('title', 'ایده شما'),
+                    requester_name=user.get('name', 'کاربر بساز'),
+                    requester_email=user.get('email', ''),
+                    message=message
+                )
+            else:
+                logger.warning("Collaboration request saved but owner email could not be resolved")
+            return request_data
         except AppwriteException as exc:
             logger.error("Appwrite create request failed: %s", str(exc))
             return None
+        except Exception:
+            logger.exception("Unexpected collaboration request failure")
+            return None
+
+    def _send_collaboration_email(self, owner_email, idea_title, requester_name, requester_email, message):
+        host = os.getenv('SMTP_HOST', '')
+        username = os.getenv('SMTP_USER', '')
+        password = os.getenv('SMTP_PASSWORD', '')
+        sender = os.getenv('SMTP_FROM', username)
+        if not all((host, username, password, sender)):
+            logger.warning("Collaboration request saved; SMTP settings are not configured")
+            return False
+        email = EmailMessage()
+        email['Subject'] = f'درخواست همکاری جدید برای ایده «{idea_title}»'
+        email['From'] = sender
+        email['To'] = owner_email
+        email.set_content(
+            f"سلام،\n\n{requester_name} با ایمیل {requester_email} برای ایده «{idea_title}» درخواست همکاری فرستاده است.\n\nپیام درخواست:\n{message}\n\n— تیم بساز"
+        )
+        try:
+            port = int(os.getenv('SMTP_PORT', '587'))
+            with smtplib.SMTP(host, port, timeout=15) as server:
+                server.starttls()
+                server.login(username, password)
+                server.send_message(email)
+            return True
+        except Exception:
+            logger.exception("Failed to send collaboration notification email")
+            return False
