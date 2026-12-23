@@ -52,7 +52,7 @@ def new_idea():
             return render_template('idea_form.html', data=data)
         result = appwrite.create_idea(data, session['user'])
         if result:
-            flash('ایده با موفقیت برای بررسی ثبت شد.', 'success')
+            flash('ایده با موفقیت ثبت و منتشر شد.', 'success')
             return redirect(url_for('idea_detail', idea_id=result.get('$id') or result.get('id')))
         flash('ثبت ایده انجام نشد؛ اتصال Appwrite را بررسی کنید.', 'error')
     return render_template('idea_form.html', data={})
