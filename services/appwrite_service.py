@@ -82,12 +82,17 @@ class AppwriteService:
             logger.error("Appwrite login unavailable: missing server configuration")
             return None
         try:
-            session = Account(self.client).create_email_password_session(email, password)
-            user_id = _field(session, 'user_id') or _field(session, 'userId')
-            secret = _field(session, 'secret')
-            user = Users(self.client).get(user_id)
+            auth_session = Account(self.client).create_email_password_session(email, password)
+            secret = _field(auth_session, 'secret')
+            if not secret:
+                logger.error("Appwrite created a session but did not return its secret")
+                return None
+
+            # Authenticate a separate client with the returned session, then ask
+            # Account.get() for the profile. This avoids brittle userId field parsing.
+            user = self._session_account(secret).get()
             return {
-                'id': _field(user, 'id') or _field(user, '$id') or user_id,
+                'id': _field(user, 'id') or _field(user, '$id') or '',
                 'name': _field(user, 'name', '') or '',
                 'email': _field(user, 'email', '') or email,
                 'session_secret': secret
