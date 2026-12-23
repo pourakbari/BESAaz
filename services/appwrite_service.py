@@ -1,7 +1,9 @@
+import html
+import json
 import logging
 import os
-import smtplib
-from email.message import EmailMessage
+import urllib.error
+import urllib.request
 from appwrite.client import Client
 from appwrite.id import ID
 from appwrite.services.account import Account
@@ -103,8 +105,6 @@ class AppwriteService:
                 password=password,
                 name=name
             )
-            # Create the session directly here. Avoid a second Users.get() request:
-            # the created user object already contains the public profile fields.
             created_session = Account(self.client).create_email_password_session(email, password)
             user_id = _field(created_session, 'user_id') or _field(created_session, 'userId')
             secret = _field(created_session, 'secret')
@@ -115,9 +115,6 @@ class AppwriteService:
                 'session_secret': secret
             }
         except AppwriteException as exc:
-            # If a previous attempt created the account but failed before the
-            # browser received its session cookie, allow retrying signup to log in
-            # with the same credentials. Appwrite still verifies the password.
             if getattr(exc, "type", None) == "user_already_exists":
                 logger.info("Registration retry for existing account; attempting credential login")
                 return self.login(email, password)
@@ -138,9 +135,6 @@ class AppwriteService:
             if not secret:
                 logger.error("Appwrite created a session but did not return its secret")
                 return None
-
-            # Authenticate a separate client with the returned session, then ask
-            # Account.get() for the profile. This avoids brittle userId field parsing.
             user = self._session_account(secret).get()
             return {
                 'id': _field(user, 'id') or _field(user, '$id') or '',
@@ -221,8 +215,6 @@ class AppwriteService:
                 'status': 'pending'
             })
             request_data = _as_dict(row)
-
-            # Resolve the idea owner's email from Appwrite Auth; no extra table column is needed.
             owner_id = idea.get('owner_id')
             owner = Users(self.client).get(owner_id) if owner_id else None
             owner_email = _field(owner, 'email', '') if owner else ''
@@ -233,7 +225,8 @@ class AppwriteService:
                     idea_title=idea.get('title', 'ایده شما'),
                     requester_name=user.get('name', 'کاربر بساز'),
                     requester_email=user.get('email', ''),
-                    message=message
+                    message=message,
+                    request_id=request_data.get('$id') or request_data.get('id') or ''
                 )
             else:
                 logger.warning("Collaboration request saved but owner email could not be resolved")
@@ -246,28 +239,72 @@ class AppwriteService:
             logger.exception("Unexpected collaboration request failure")
             return None
 
-    def _send_collaboration_email(self, owner_email, idea_title, requester_name, requester_email, message):
-        host = os.getenv('SMTP_HOST', '')
-        username = os.getenv('SMTP_USER', '')
-        password = os.getenv('SMTP_PASSWORD', '')
-        sender = os.getenv('SMTP_FROM', username)
-        if not all((host, username, password, sender)):
-            logger.warning("Collaboration request saved; SMTP settings are not configured")
+    def _send_collaboration_email(self, owner_email, idea_title, requester_name, requester_email, message, request_id=''):
+        api_key = os.getenv('RESEND_API_KEY', '').strip()
+        sender = os.getenv('RESEND_FROM', '').strip()
+        if not api_key or not sender:
+            logger.warning("Collaboration request saved; Resend settings are not configured")
             return False
-        email = EmailMessage()
-        email['Subject'] = f'درخواست همکاری جدید برای ایده «{idea_title}»'
-        email['From'] = sender
-        email['To'] = owner_email
-        email.set_content(
-            f"سلام،\n\n{requester_name} با ایمیل {requester_email} برای ایده «{idea_title}» درخواست همکاری فرستاده است.\n\nپیام درخواست:\n{message}\n\n— تیم بساز"
+
+        base_url = os.getenv('APP_BASE_URL', 'https://besaaz-parsaf.vercel.app').rstrip('/')
+        safe_title = html.escape(str(idea_title))
+        safe_name = html.escape(str(requester_name))
+        safe_email = html.escape(str(requester_email))
+        safe_message = html.escape(str(message)).replace('\n', '<br>')
+        safe_url = html.escape(f"{base_url}/ideas")
+        payload = {
+            "from": sender,
+            "to": [owner_email],
+            "reply_to": requester_email if requester_email else None,
+            "subject": f"درخواست همکاری جدید برای ایده «{idea_title}»",
+            "html": (
+                '<div dir="rtl" style="font-family:Arial,sans-serif;line-height:1.9;color:#172033">'
+                '<h2>درخواست همکاری جدید در بساز</h2>'
+                f'<p><strong>ایده:</strong> {safe_title}</p>'
+                f'<p><strong>نام درخواست‌دهنده:</strong> {safe_name}</p>'
+                f'<p><strong>ایمیل:</strong> {safe_email}</p>'
+                '<p><strong>پیام:</strong></p>'
+                f'<div style="padding:14px;background:#f3f6fb;border-radius:10px">{safe_message}</div>'
+                f'<p><a href="{safe_url}">مشاهده ایده‌ها در بساز</a></p>'
+                '<p>— تیم بساز</p></div>'
+            ),
+            "text": (
+                f"درخواست همکاری جدید در بساز\nایده: {idea_title}\n"
+                f"درخواست‌دهنده: {requester_name}\nایمیل: {requester_email}\n\n"
+                f"پیام:\n{message}\n\n— تیم بساز"
+            )
+        }
+        if not payload["reply_to"]:
+            payload.pop("reply_to")
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        }
+        if request_id:
+            headers["Idempotency-Key"] = f"besaaz-collaboration-{request_id}"
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST"
         )
         try:
-            port = int(os.getenv('SMTP_PORT', '587'))
-            with smtplib.SMTP(host, port, timeout=15) as server:
-                server.starttls()
-                server.login(username, password)
-                server.send_message(email)
-            return True
+            with urllib.request.urlopen(req, timeout=15) as response:
+                result = json.loads(response.read().decode("utf-8"))
+                email_id = result.get("id")
+                if not email_id:
+                    logger.error("Resend response did not include an email ID")
+                    return False
+                logger.info("Collaboration email accepted by Resend: %s", email_id)
+                return True
+        except urllib.error.HTTPError as exc:
+            # Do not log request headers or secrets.
+            try:
+                error_body = exc.read().decode("utf-8", errors="replace")[:1000]
+            except Exception:
+                error_body = "unavailable"
+            logger.error("Resend rejected collaboration email: status=%s response=%s", exc.code, error_body)
+            return False
         except Exception:
-            logger.exception("Failed to send collaboration notification email")
+            logger.exception("Failed to send collaboration notification through Resend")
             return False
