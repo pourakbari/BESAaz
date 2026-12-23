@@ -115,6 +115,12 @@ class AppwriteService:
                 'session_secret': secret
             }
         except AppwriteException as exc:
+            # If a previous attempt created the account but failed before the
+            # browser received its session cookie, allow retrying signup to log in
+            # with the same credentials. Appwrite still verifies the password.
+            if getattr(exc, "type", None) == "user_already_exists":
+                logger.info("Registration retry for existing account; attempting credential login")
+                return self.login(email, password)
             logger.error("Appwrite registration failed: code=%s type=%s message=%s",
                          getattr(exc, "code", None), getattr(exc, "type", None), str(exc))
             return None
