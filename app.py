@@ -119,9 +119,24 @@ def collaborate(idea_id):
     if not session.get('user'):
         return redirect(url_for('login'))
     message = request.form.get('message', '').strip()
-    if message:
-        appwrite.create_request(idea_id, message, session['user'])
-        flash('درخواست همکاری ثبت شد.', 'success')
+    if not message:
+        flash('لطفاً پیام درخواست همکاری را بنویسید.', 'error')
+        return redirect(url_for('idea_detail', idea_id=idea_id))
+    idea = appwrite.get_idea(idea_id)
+    if not idea:
+        flash('این ایده پیدا نشد.', 'error')
+        return redirect(url_for('ideas'))
+    if idea.get('owner_id') == session['user'].get('id'):
+        flash('نمی‌توانید برای ایده خودتان درخواست همکاری بفرستید.', 'error')
+        return redirect(url_for('idea_detail', idea_id=idea_id))
+    result = appwrite.create_request(idea_id, message, session['user'])
+    if result:
+        if result.get('email_sent'):
+            flash('درخواست همکاری ثبت شد و ایمیل اطلاع‌رسانی برای سازنده ایده ارسال شد.', 'success')
+        else:
+            flash('درخواست همکاری ثبت شد، اما ارسال ایمیل انجام نشد. تنظیمات ایمیل سرور باید بررسی شود.', 'error')
+    else:
+        flash('ثبت درخواست همکاری ناموفق بود. لطفاً دوباره تلاش کنید.', 'error')
     return redirect(url_for('idea_detail', idea_id=idea_id))
 
 
