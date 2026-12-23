@@ -17,7 +17,7 @@ def _normal_key(value):
 
 
 def _field(value, name, default=None):
-    """Read fields from dicts and Appwrite Pydantic models, including SDK aliases."""
+    """Read fields from dicts and Appwrite Pydantic models, including aliases."""
     if value is None:
         return default
     wanted = _normal_key(name)
@@ -28,7 +28,52 @@ def _field(value, name, default=None):
             if _normal_key(key) == wanted:
                 return item
         return default
-    for candidate in (name, name.replace('
+    for candidate in (name, wanted):
+        try:
+            result = getattr(value, candidate)
+            if result is not None:
+                return result
+        except (AttributeError, TypeError):
+            pass
+    if hasattr(value, 'model_dump'):
+        try:
+            return _field(value.model_dump(by_alias=True), name, default)
+        except Exception:
+            pass
+    if hasattr(value, 'to_dict'):
+        try:
+            return _field(value.to_dict(), name, default)
+        except Exception:
+            pass
+    return default
+
+
+def _as_dict(value):
+    """Flatten Appwrite row data while preserving system metadata."""
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        result = dict(value)
+    elif hasattr(value, 'model_dump'):
+        result = value.model_dump(by_alias=True)
+    elif hasattr(value, 'to_dict'):
+        result = value.to_dict()
+    else:
+        result = {}
+    nested = result.pop('data', None) if isinstance(result, dict) else None
+    if isinstance(nested, dict):
+        result.update(nested)
+    elif nested is not None:
+        try:
+            result.update(nested.model_dump(by_alias=True))
+        except Exception:
+            pass
+    if not any(key in result for key in ('title', 'summary', 'description', 'owner_id', 'idea_id')):
+        row_data = getattr(value, 'data', None)
+        if isinstance(row_data, dict):
+            result.update(row_data)
+    return result
+
 
 class AppwriteService:
     def __init__(self):
