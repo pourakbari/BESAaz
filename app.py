@@ -37,7 +37,19 @@ def idea_detail(idea_id):
     if not idea:
         flash('این ایده پیدا نشد.', 'error')
         return redirect(url_for('ideas'))
-    return render_template('idea_detail.html', idea=idea)
+    contact = appwrite.get_user_contact(idea.get('owner_id'))
+    value = (contact.get('value') or '').strip().lstrip('@')
+    platform = contact.get('platform', '')
+    contact_url = ''
+    if value and platform == 'telegram':
+        contact_url = 'https://t.me/' + value
+    elif value and platform == 'bale':
+        contact_url = 'https://ble.ir/' + value
+    elif value and platform == 'whatsapp':
+        contact_url = 'https://wa.me/' + ''.join(ch for ch in value if ch.isdigit() or ch == '+')
+    elif value and platform == 'instagram':
+        contact_url = 'https://instagram.com/' + value
+    return render_template('idea_detail.html', idea=idea, contact=contact, contact_url=contact_url)
 
 
 @app.route('/ideas/new', methods=['GET', 'POST'])
@@ -64,18 +76,22 @@ def register():
         name = request.form.get('name', '').strip()
         email = request.form.get('email', '').strip()
         password = request.form.get('password', '')
-        if not name or not email or not password:
+        contact_platform = request.form.get('contact_platform', '').strip()
+        contact_value = request.form.get('contact_value', '').strip()
+        if not name or not email or not password or not contact_platform or not contact_value:
             flash('همه فیلدها را کامل کنید.', 'error')
         elif len(password) < 8:
             flash('رمز عبور باید حداقل ۸ نویسه باشد.', 'error')
         else:
-            user = appwrite.register(name, email, password)
+            user = appwrite.register(name, email, password, contact_platform, contact_value)
             if user:
                 secret = user.pop('session_secret', '')
                 session['user'] = {
                     'id': user.get('id') or user.get('$id'),
                     'name': user.get('name') or name,
-                    'email': user.get('email') or email
+                    'email': user.get('email') or email,
+                    'contact_platform': user.get('contact_platform', contact_platform),
+                    'contact_value': user.get('contact_value', contact_value)
                 }
                 response = make_response(redirect(url_for('home')))
                 if secret:
@@ -95,7 +111,9 @@ def login():
             session['user'] = {
                 'id': user.get('id') or user.get('$id'),
                 'name': user.get('name', ''),
-                'email': user.get('email', '')
+                'email': user.get('email', ''),
+                'contact_platform': user.get('contact_platform', ''),
+                'contact_value': user.get('contact_value', '')
             }
             response = make_response(redirect(request.args.get('next') or url_for('home')))
             if secret:
@@ -112,32 +130,6 @@ def logout():
     response = make_response(redirect(url_for('home')))
     response.delete_cookie(APPWRITE_COOKIE, path='/', secure=True, httponly=True, samesite='Strict')
     return response
-
-
-@app.post('/ideas/<idea_id>/collaborate')
-def collaborate(idea_id):
-    if not session.get('user'):
-        return redirect(url_for('login'))
-    message = request.form.get('message', '').strip()
-    if not message:
-        flash('لطفاً پیام درخواست همکاری را بنویسید.', 'error')
-        return redirect(url_for('idea_detail', idea_id=idea_id))
-    idea = appwrite.get_idea(idea_id)
-    if not idea:
-        flash('این ایده پیدا نشد.', 'error')
-        return redirect(url_for('ideas'))
-    if idea.get('owner_id') == session['user'].get('id'):
-        flash('نمی‌توانید برای ایده خودتان درخواست همکاری بفرستید.', 'error')
-        return redirect(url_for('idea_detail', idea_id=idea_id))
-    result = appwrite.create_request(idea_id, message, session['user'])
-    if result:
-        if result.get('email_sent'):
-            flash('درخواست همکاری ثبت شد و ایمیل اطلاع‌رسانی برای سازنده ایده ارسال شد.', 'success')
-        else:
-            flash('درخواست همکاری در سایت ثبت شد؛ اما ایمیل ارسال نشد، چون تنظیمات سرویس ایمیل هنوز کامل نیست.', 'warning')
-    else:
-        flash('ثبت درخواست همکاری ناموفق بود. لطفاً دوباره تلاش کنید.', 'error')
-    return redirect(url_for('idea_detail', idea_id=idea_id))
 
 
 @app.get('/health')
