@@ -118,7 +118,7 @@ class AppwriteService:
             return []
         try:
             from appwrite.query import Query
-            queries = [Query.equal('status', 'approved'), Query.order_desc('$createdAt'), Query.limit(limit)]
+            queries = [Query.order_desc('$createdAt'), Query.limit(limit)]
             if category:
                 queries.append(Query.equal('category', category))
             result = self.tables.list_rows(self.db, self.ideas_table, queries)
@@ -137,7 +137,7 @@ class AppwriteService:
             return None
         try:
             row = _as_dict(self.tables.get_row(self.db, self.ideas_table, idea_id))
-            return row if row.get('status') == 'approved' else None
+            return row or None
         except AppwriteException as exc:
             logger.error("Appwrite get idea failed: %s", str(exc))
             return None
