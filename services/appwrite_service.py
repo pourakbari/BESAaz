@@ -80,7 +80,6 @@ class AppwriteService:
         self.key = os.getenv('APPWRITE_API_KEY', '')
         self.db = os.getenv('APPWRITE_DATABASE_ID', 'besaaz')
         self.ideas_table = os.getenv('APPWRITE_IDEAS_TABLE_ID', 'ideas')
-        self.requests_table = os.getenv('APPWRITE_REQUESTS_TABLE_ID', 'collaboration_requests')
         self.configured = bool(self.endpoint and self.project and self.key)
         self.client = Client().set_endpoint(self.endpoint).set_project(self.project).set_key(self.key) if self.configured else None
         self.tables = TablesDB(self.client) if self.client else None
