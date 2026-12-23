@@ -138,7 +138,7 @@ class AppwriteService:
             return None
         try:
             row = self.tables.create_row(self.db, self.ideas_table, ID.unique(), {
-                **data, 'owner_id': user['id'], 'owner_name': user.get('name', ''), 'status': 'pending'
+                **data, 'owner_id': user['id'], 'owner_name': user.get('name', ''), 'status': 'approved'
             })
             return _as_dict(row)
         except AppwriteException as exc:
