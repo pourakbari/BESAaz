@@ -6,6 +6,23 @@ from appwrite.services.users import Users
 from appwrite.services.tables_db import TablesDB
 from appwrite.exception import AppwriteException
 
+
+def _field(value, name, default=None):
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _as_dict(value):
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump(by_alias=True)
+    if hasattr(value, "to_dict"):
+        return value.to_dict()
+    return {}
+
+
 class AppwriteService:
     def __init__(self):
         self.endpoint = os.getenv('APPWRITE_ENDPOINT', '')
@@ -23,6 +40,8 @@ class AppwriteService:
         return Account(client)
 
     def register(self, name, email, password):
+        if not self.client:
+            return None
         try:
             Account(self.client).create(ID.unique(), email, password, name)
             return self.login(email, password)
@@ -30,51 +49,76 @@ class AppwriteService:
             return None
 
     def login(self, email, password):
+        if not self.client:
+            return None
         try:
-            result = Account(self.client).create_email_password_session(email, password)
-            user = Users(self.client).get(result['userId'])
-            return {'id': user['$id'], 'name': user.get('name', ''), 'email': user.get('email', ''), 'session_secret': result['secret']}
+            session = Account(self.client).create_email_password_session(email, password)
+            user_id = _field(session, 'user_id') or _field(session, 'userId')
+            secret = _field(session, 'secret')
+            user = Users(self.client).get(user_id)
+            return {
+                'id': _field(user, 'id') or _field(user, '$id') or user_id,
+                'name': _field(user, 'name', '') or '',
+                'email': _field(user, 'email', '') or email,
+                'session_secret': secret
+            }
         except AppwriteException:
             return None
 
     def logout(self, secret):
-        if not secret: return
-        try: self._session_account(secret).delete_session('current')
-        except AppwriteException: pass
+        if not secret:
+            return
+        try:
+            self._session_account(secret).delete_session('current')
+        except AppwriteException:
+            pass
 
     def list_ideas(self, limit=20, search='', category=''):
-        if not self.tables: return []
+        if not self.tables:
+            return []
         try:
             from appwrite.query import Query
             queries = [Query.equal('status', 'approved'), Query.order_desc('$createdAt'), Query.limit(limit)]
-            if category: queries.append(Query.equal('category', category))
-            rows = self.tables.list_rows(self.db, self.ideas_table, queries).get('rows', [])
+            if category:
+                queries.append(Query.equal('category', category))
+            result = self.tables.list_rows(self.db, self.ideas_table, queries)
+            rows = _field(result, 'rows', []) or []
+            rows = [_as_dict(row) for row in rows]
             if search:
                 term = search.casefold()
-                rows = [x for x in rows if term in (x.get('title','') + ' ' + x.get('summary','')).casefold()]
+                rows = [x for x in rows if term in (str(x.get('title', '')) + ' ' + str(x.get('summary', ''))).casefold()]
             return rows
         except AppwriteException:
             return []
 
     def get_idea(self, idea_id):
-        if not self.tables: return None
+        if not self.tables:
+            return None
         try:
-            row = self.tables.get_row(self.db, self.ideas_table, idea_id)
+            row = _as_dict(self.tables.get_row(self.db, self.ideas_table, idea_id))
             return row if row.get('status') == 'approved' else None
-        except AppwriteException: return None
+        except AppwriteException:
+            return None
 
     def create_idea(self, data, user):
-        if not self.tables: return None
+        if not self.tables:
+            return None
         try:
-            return self.tables.create_row(self.db, self.ideas_table, ID.unique(), {
-                **data, 'owner_id': user['id'], 'owner_name': user.get('name',''), 'status': 'pending'
+            row = self.tables.create_row(self.db, self.ideas_table, ID.unique(), {
+                **data, 'owner_id': user['id'], 'owner_name': user.get('name', ''), 'status': 'pending'
             })
-        except AppwriteException: return None
+            return _as_dict(row)
+        except AppwriteException:
+            return None
 
     def create_request(self, idea_id, message, user):
-        if not self.tables: return None
+        if not self.tables:
+            return None
         try:
-            return self.tables.create_row(self.db, self.requests_table, ID.unique(), {
-                'idea_id': idea_id, 'user_id': user['id'], 'user_name': user.get('name',''), 'message': message, 'status': 'pending'
+            row = self.tables.create_row(self.db, self.requests_table, ID.unique(), {
+                'idea_id': idea_id, 'user_id': user['id'], 'user_name': user.get('name', ''),
+                'message': message, 'status': 'pending'
             })
-        except AppwriteException: return None
+            return _as_dict(row)
+        except AppwriteException:
+            return None
