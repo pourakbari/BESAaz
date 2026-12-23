@@ -77,7 +77,7 @@ def login():
 
 @app.get('/logout')
 def logout():
-    appwrite.logout()
+    appwrite.logout(session.get('user', {}).get('session_secret'))
     session.clear()
     return redirect(url_for('home'))
 
