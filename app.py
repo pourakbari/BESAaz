@@ -1,0 +1,104 @@
+import os
+from flask import Flask, render_template, request, redirect, url_for, flash, session
+from dotenv import load_dotenv
+from services.appwrite_service import AppwriteService
+
+load_dotenv()
+app = Flask(__name__)
+app.secret_key = os.getenv('FLASK_SECRET_KEY', 'dev-only-change-this-key')
+app.config['MAX_CONTENT_LENGTH'] = 12 * 1024 * 1024
+appwrite = AppwriteService()
+
+@app.context_processor
+def inject_globals():
+    return {'current_user': session.get('user'), 'app_name': 'بساز'}
+
+@app.get('/')
+def home():
+    ideas = appwrite.list_ideas(limit=8)
+    return render_template('home.html', ideas=ideas)
+
+@app.get('/ideas')
+def ideas():
+    q = request.args.get('q', '').strip()
+    category = request.args.get('category', '').strip()
+    items = appwrite.list_ideas(limit=50, search=q, category=category)
+    return render_template('ideas.html', ideas=items, q=q, category=category)
+
+@app.get('/ideas/<idea_id>')
+def idea_detail(idea_id):
+    idea = appwrite.get_idea(idea_id)
+    if not idea:
+        flash('این ایده پیدا نشد.', 'error')
+        return redirect(url_for('ideas'))
+    return render_template('idea_detail.html', idea=idea)
+
+@app.route('/ideas/new', methods=['GET', 'POST'])
+def new_idea():
+    if not session.get('user'):
+        flash('برای ثبت ایده ابتدا وارد حساب خود شوید.', 'error')
+        return redirect(url_for('login', next=url_for('new_idea')))
+    if request.method == 'POST':
+        data = {k: request.form.get(k, '').strip() for k in ('title','summary','description','category','stage','looking_for')}
+        if not data['title'] or not data['summary'] or not data['description']:
+            flash('عنوان، خلاصه و توضیحات ایده ضروری هستند.', 'error')
+            return render_template('idea_form.html', data=data)
+        result = appwrite.create_idea(data, session['user'])
+        if result:
+            flash('ایده با موفقیت برای بررسی ثبت شد.', 'success')
+            return redirect(url_for('idea_detail', idea_id=result['$id']))
+        flash('اتصال Appwrite آماده نیست. تنظیمات سرویس را بررسی کنید.', 'error')
+    return render_template('idea_form.html', data={})
+
+@app.route('/register', methods=['GET','POST'])
+def register():
+    if request.method == 'POST':
+        name, email, password = (request.form.get(k,'').strip() for k in ('name','email','password'))
+        if len(password) < 8:
+            flash('رمز عبور باید حداقل ۸ نویسه باشد.', 'error')
+        else:
+            user = appwrite.register(name, email, password)
+            if user:
+                session['user'] = {'id': user['$id'], 'name': user.get('name') or name, 'email': email}
+                flash('حساب کاربری ساخته شد.', 'success')
+                return redirect(url_for('home'))
+            flash('ثبت‌نام انجام نشد؛ ایمیل تکراری یا تنظیمات Appwrite را بررسی کنید.', 'error')
+    return render_template('auth.html', mode='register')
+
+@app.route('/login', methods=['GET','POST'])
+def login():
+    if request.method == 'POST':
+        user = appwrite.login(request.form.get('email','').strip(), request.form.get('password',''))
+        if user:
+            session['user'] = user
+            return redirect(request.args.get('next') or url_for('home'))
+        flash('ورود ناموفق بود. اطلاعات را بررسی کنید.', 'error')
+    return render_template('auth.html', mode='login')
+
+@app.get('/logout')
+def logout():
+    appwrite.logout()
+    session.clear()
+    return redirect(url_for('home'))
+
+@app.post('/ideas/<idea_id>/collaborate')
+def collaborate(idea_id):
+    if not session.get('user'):
+        return redirect(url_for('login'))
+    message = request.form.get('message','').strip()
+    if message:
+        appwrite.create_request(idea_id, message, session['user'])
+        flash('درخواست همکاری ثبت شد.', 'success')
+    return redirect(url_for('idea_detail', idea_id=idea_id))
+
+@app.get('/health')
+def health():
+    return {'status': 'ok', 'appwrite_configured': appwrite.configured}
+
+@app.errorhandler(413)
+def too_large(_):
+    flash('حجم فایل بیش از حد مجاز است.', 'error')
+    return redirect(request.referrer or url_for('home'))
+
+if __name__ == '__main__':
+    app.run(debug=os.getenv('FLASK_DEBUG') == '1')
