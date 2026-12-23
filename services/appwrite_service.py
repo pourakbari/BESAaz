@@ -168,8 +168,9 @@ class AppwriteService:
             owner_id = idea.get('owner_id')
             owner = Users(self.client).get(owner_id) if owner_id else None
             owner_email = _field(owner, 'email', '') if owner else ''
+            email_sent = False
             if owner_email:
-                self._send_collaboration_email(
+                email_sent = self._send_collaboration_email(
                     owner_email=owner_email,
                     idea_title=idea.get('title', 'ایده شما'),
                     requester_name=user.get('name', 'کاربر بساز'),
@@ -178,6 +179,7 @@ class AppwriteService:
                 )
             else:
                 logger.warning("Collaboration request saved but owner email could not be resolved")
+            request_data['email_sent'] = email_sent
             return request_data
         except AppwriteException as exc:
             logger.error("Appwrite create request failed: %s", str(exc))
