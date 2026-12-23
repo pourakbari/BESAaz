@@ -1,3 +1,4 @@
+import logging
 import os
 from appwrite.client import Client
 from appwrite.id import ID
@@ -5,6 +6,8 @@ from appwrite.services.account import Account
 from appwrite.services.users import Users
 from appwrite.services.tables_db import TablesDB
 from appwrite.exception import AppwriteException
+
+logger = logging.getLogger(__name__)
 
 
 def _field(value, name, default=None):
@@ -41,15 +44,29 @@ class AppwriteService:
 
     def register(self, name, email, password):
         if not self.client:
+            logger.error("Appwrite registration unavailable: missing server configuration")
             return None
         try:
-            Account(self.client).create(ID.unique(), email, password, name)
+            # Server-side user creation must use the Users API and users.write scope.
+            Users(self.client).create(
+                user_id=ID.unique(),
+                email=email,
+                password=password,
+                name=name
+            )
+            # Create a normal user session after the account has been created.
             return self.login(email, password)
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite registration failed: code=%s type=%s message=%s",
+                         getattr(exc, "code", None), getattr(exc, "type", None), str(exc))
+            return None
+        except Exception:
+            logger.exception("Unexpected registration failure")
             return None
 
     def login(self, email, password):
         if not self.client:
+            logger.error("Appwrite login unavailable: missing server configuration")
             return None
         try:
             session = Account(self.client).create_email_password_session(email, password)
@@ -62,7 +79,12 @@ class AppwriteService:
                 'email': _field(user, 'email', '') or email,
                 'session_secret': secret
             }
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite login failed: code=%s type=%s message=%s",
+                         getattr(exc, "code", None), getattr(exc, "type", None), str(exc))
+            return None
+        except Exception:
+            logger.exception("Unexpected login failure")
             return None
 
     def logout(self, secret):
@@ -88,7 +110,8 @@ class AppwriteService:
                 term = search.casefold()
                 rows = [x for x in rows if term in (str(x.get('title', '')) + ' ' + str(x.get('summary', ''))).casefold()]
             return rows
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite list ideas failed: %s", str(exc))
             return []
 
     def get_idea(self, idea_id):
@@ -97,7 +120,8 @@ class AppwriteService:
         try:
             row = _as_dict(self.tables.get_row(self.db, self.ideas_table, idea_id))
             return row if row.get('status') == 'approved' else None
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite get idea failed: %s", str(exc))
             return None
 
     def create_idea(self, data, user):
@@ -108,7 +132,8 @@ class AppwriteService:
                 **data, 'owner_id': user['id'], 'owner_name': user.get('name', ''), 'status': 'pending'
             })
             return _as_dict(row)
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite create idea failed: %s", str(exc))
             return None
 
     def create_request(self, idea_id, message, user):
@@ -120,5 +145,6 @@ class AppwriteService:
                 'message': message, 'status': 'pending'
             })
             return _as_dict(row)
-        except AppwriteException:
+        except AppwriteException as exc:
+            logger.error("Appwrite create request failed: %s", str(exc))
             return None
